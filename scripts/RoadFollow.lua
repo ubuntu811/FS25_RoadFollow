@@ -1459,6 +1459,9 @@ local function disengage(assist, reason)
             blackboxWrite(assist, reason)
         end
     end
+    if assist.blackbox ~= nil and #assist.blackbox > 0 then
+        RoadFollow.lastBlackbox = { box = assist.blackbox, why = tostring(reason) }      -- (kept for roadFollowBlackbox after the drive: the assist is off by the time you type)
+    end
     assist.blackbox = nil
     if assist.sup ~= nil then
         RoadSupervisor.reset(assist.sup)
@@ -3343,11 +3346,16 @@ addConsoleCommand("roadFollowHud", "Switch the road assist gauge on or off, or g
 function RoadFollow.consoleBlackbox()
     local vehicle = RoadFollow.getControlledVehicle()
     local spec = vehicle ~= nil and getSpec(vehicle) or nil
-    if spec == nil or spec.assist == nil or spec.assist.blackbox == nil then
-        return "Road Follow black box: nothing recorded (it records while the assist drives)"
+    if spec ~= nil and spec.assist ~= nil and spec.assist.blackbox ~= nil then
+        blackboxWrite(spec.assist, "asked for")
+        return "Road Follow black box written to the log (search for 'RoadFollow] bb')"
     end
-    blackboxWrite(spec.assist, "asked for")
-    return "Road Follow black box written to the log (search for 'RoadFollow] bb')"
+    local last = RoadFollow.lastBlackbox
+    if last ~= nil then
+        blackboxWrite({ blackbox = last.box }, "the last drive, assist off: " .. last.why)
+        return "Road Follow black box of the last drive written to the log (search for 'RoadFollow] bb')"
+    end
+    return "Road Follow black box: nothing recorded yet (it records while the assist drives)"
 end
 addConsoleCommand("roadFollowBlackbox", "Write the last seconds of what the road assist saw and asked for to the log", "consoleBlackbox", RoadFollow)
 
