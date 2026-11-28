@@ -138,6 +138,7 @@ classAt = function() return 2 end
 v = newVehicle(0, 0)
 run(v, 600)
 local onRoad = driveCalls[#driveCalls].maxSpeed
+RoadFollow.GROUND_LIMIT = true          -- (off by default; these check the rule when it is switched on)
 classAt = function() return 1 end
 v = newVehicle(0, 0)
 run(v, 600)

@@ -126,6 +126,7 @@ RoadFollow.USE_COLLISION_HANDLER = true    -- the game's own collision check (ve
 RoadFollow.usePaths = true                 -- stored paths (map splines, recorded drives) before auto-detect
 RoadFollow.laneOffset = 0                  -- metres to the right of a path's line to drive (0 = on it)
 RoadFollow.groundFactors = { road = 1.0, trail = 0.85 }   -- share of the cruise speed per ground class
+RoadFollow.GROUND_LIMIT = false          -- slow down for the ground at all ("unstable underground")? Off since 2026-11-29 ("that rule just has to go"); roadFollowGroundLimit on|off
 RoadFollow.GROUND_LOOKAHEAD = 25           -- metres of the line the ground is judged over
 RoadFollow.OFFROAD_KMH = 20                -- most this asks for on grass, fields and bare soil (map data present, not a map spline)
 RoadFollow.ASSIST_MIN_POINTS = 6           -- at least this many scans of road ahead (about 15 m)
@@ -994,6 +995,9 @@ end
 -- Share of the cruise speed the ground along this line allows (road 1.0, worn trail 0.6 ...); 1 when
 -- the map data has no layer to ask.
 local function groundFactorOf(result, cruiseKmh)
+    if not RoadFollow.GROUND_LIMIT then
+        return 1
+    end
     local sample = makeSampler()
     if sample == nil or result == nil or result.points == nil then
         return 1
@@ -2491,6 +2495,12 @@ function RoadFollow.consoleSetTrailSpeed(self, factor)
     return string.format("Road Follow: worn trail / gravel allows %.0f%% of the cruise speed", RoadFollow.groundFactors.trail * 100)
 end
 addConsoleCommand("roadFollowTrailSpeed", "Share of the cruise speed on worn trail / gravel, 0.1 to 1", "consoleSetTrailSpeed", RoadFollow)
+
+function RoadFollow.consoleSetGroundLimit(self, value)
+    if value == "on" then RoadFollow.GROUND_LIMIT = true elseif value == "off" then RoadFollow.GROUND_LIMIT = false end
+    return string.format("Road Follow: slowing for soft ground is %s", RoadFollow.GROUND_LIMIT and "on" or "off")
+end
+addConsoleCommand("roadFollowGroundLimit", "Slow down on trails and off road? on | off", "consoleSetGroundLimit", RoadFollow)
 
 function RoadFollow.consoleSetOffroadSpeed(self, kmh)
     local value = tonumber(kmh)
