@@ -49,12 +49,13 @@ local function newVehicle(x, z)
         isActive = false, actionEvents = {},
         assist = { engaged = false, goodScans = 0, badMs = 0, scanMs = 0, steerGraceMs = 0, result = nil, warned = false, broken = false, sup = RoadSupervisor.new(), saturated = false, meander = RoadMeander.new(), intent = nil, intentMs = 0 },
     }
-    v.spec_drivable = { cruiseControl = { state = 1, speed = 40 } }
+    v.spec_drivable = { cruiseControl = { state = 1, speed = 40 } }      -- speed: set by the player (keys 1 / 2); maxSpeed (the top) unset = a 50 km/h vehicle
     v.getAISteeringNode = function() return "s" end
     v.getAIDirectionNode = function() return "d" end
     v.getLastSpeed = function(self) return self.speed end
     v.getSpeedLimit = function() return 60, true end
-    v.getCruiseControlMaxSpeed = function(self) return self.spec_drivable.cruiseControl.speed end
+    v.getCruiseControlMaxSpeed = function(self) return self.spec_drivable.cruiseControl.maxSpeed or 50 end      -- (the engine: TOP speed)
+    v.getCruiseControlSpeed = function(self) return self.spec_drivable.cruiseControl.speed end
     v.getName = function() return "tractor" end
     v.getRootVehicle = function(self) return self end
     v.setTurnLightState = function(self, state) self.turnState = state end
@@ -77,6 +78,13 @@ local v = newVehicle(0, 0)
 v.spec_drivable.cruiseControl.state = 0
 run(v, 400)
 check("cruise control off: always the base game's own physics", superCalls > 20 and #driveCalls == 0)
+do
+    local resets, realReset = 0, RoadSupervisor.reset
+    RoadSupervisor.reset = function(...) resets = resets + 1; return realReset(...) end
+    run(v, 400)
+    RoadSupervisor.reset = realReset
+    check("cruise control off: no reset of the assist every frame (driving by hand costs nothing)", resets == 0)
+end
 
 v = newVehicle(0, 0)
 run(v, 800)
@@ -306,11 +314,42 @@ check("never below 5 km/h", v.spec_drivable.cruiseControl.speed == 5)
 v.spec_drivable.cruiseControl.speed = 42
 RoadFollow.adjustSpeed(v, 1)
 check("a speed set to 42 by the base keys snaps to the 5 km/h grid (45)", v.spec_drivable.cruiseControl.speed == 45)
-check("the new speed is noted for the on-screen text", v["spec_FS25_RoadFollow.roadFollow"].assist.speedNote == 45 and v["spec_FS25_RoadFollow.roadFollow"].assist.speedNoteMs > 0)
+check("the new speed is noted for the on-screen text", v["spec_FS25_RoadFollow.roadFollow"].assist.speedNote == 45 and v["spec_FS25_RoadFollow.roadFollow"].assist.speedNoteUntil > (g_time or 0))
 RoadFollow.WHEEL_STEP_KMH = 0
 check("step 0 switches it off", RoadFollow.adjustSpeed(v, 1) == false)
 RoadFollow.WHEEL_STEP_KMH = 5
 check("no vehicle: no error", RoadFollow.adjustSpeed(nil, 1) == false)
+-- keys 1 / 2 (the base game's own cruise control axis) change the SET speed; the vehicle's top cruise speed (getCruiseControlMaxSpeed) is not what it drives at
+do
+    local kv = newVehicle(0, 0)
+    kv.spec_drivable.cruiseControl.maxSpeed = 60
+    kv.spec_drivable.cruiseControl.speed = 25
+    run(kv, 800)
+    local asked = driveCalls[#driveCalls] and driveCalls[#driveCalls].maxSpeed or -1
+    check(string.format("top cruise speed 60, set to 25: the assist asks 25 at most (asked %.1f)", asked), assistOf(kv).engaged == true and asked > 0 and asked <= 25.01)
+    kv.spec_drivable.cruiseControl.speed = 35                       -- (key 2 pressed while it drives)
+    run(kv, 400)
+    asked = driveCalls[#driveCalls] and driveCalls[#driveCalls].maxSpeed or -1
+    check(string.format("key 2 while it drives: the assist follows the new set speed (asked %.1f)", asked), asked > 30 and asked <= 35.01)
+    -- the gauge: top speed as the full arc, the set mark where it is set, "set N km/h" for a moment after a change
+    if RoadHud == nil then dofile("scripts/RoadHud.lua") end
+    local seen, realDraw = nil, RoadHud.draw
+    RoadHud.draw = function(m) seen = m end
+    g_time = 1000
+    RoadFollow.onDraw(kv, true, true, true)
+    local first = seen
+    kv.spec_drivable.cruiseControl.speed = 40                       -- (key 2 again)
+    g_time = 1100
+    RoadFollow.onDraw(kv, true, true, true)
+    local changed = seen
+    g_time = 1100 + RoadFollow.SPEED_NOTE_MS + 50
+    RoadFollow.onDraw(kv, true, true, true)
+    RoadHud.draw = realDraw
+    check("gauge: set mark at the set speed, the arc at the top speed", first ~= nil and first.setKmh == 35 and first.scaleKmh == 60)
+    check("gauge: no note before anything changed", first ~= nil and (first.label == nil or not first.label:find("set ", 1, true)))
+    check("gauge: key 2 -> 'set 40 km/h' under the gauge", changed ~= nil and changed.setKmh == 40 and changed.label ~= nil and changed.label:find("set 40 km/h", 1, true) ~= nil)
+    check("gauge: the note goes after a moment", seen ~= nil and (seen.label == nil or not seen.label:find("set 40", 1, true)))
+end
 local mid = v.spec_drivable.cruiseControl.speed
 run(v, 800)
 check("the changed speed is what the assist then asks for (maxSpeed follows the cruise setting)", driveCalls[#driveCalls].maxSpeed <= mid + 0.01 and driveCalls[#driveCalls].maxSpeed > mid - 12)

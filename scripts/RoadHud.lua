@@ -48,6 +48,10 @@ RoadHud.COLORS = {
     idle = { 0.8, 0.8, 0.8 },
 }
 RoadHud.UNLIT = { 0.55, 0.6, 0.66, 0.45 }
+RoadHud.RECORD = { 0.95, 0.2, 0.2, 1 }       -- recording a road: a steady red ring round the gauge, the label red
+RoadHud.RECORD_GAP = 0.008                   -- between the speed arc and the ring
+RoadHud.RECORD_RING = 0.005
+RoadHud.RECORD_SEGMENTS = 36
 RoadHud.SET_MARK = { 0.9, 0.95, 1.0, 0.8 }
 
 -- What the full arc stands for: the set cruise speed, rounded up to a whole ten, never below the minimum.
@@ -62,6 +66,14 @@ function RoadHud.scaleFor(setKmh)
         return 50
     end
     return math.max(RoadHud.MIN_SCALE_KMH, math.ceil(setKmh / 10 - 1e-9) * 10)
+end
+
+-- The full arc: the vehicle's top cruise speed when known (the set mark then moves with keys 1 / 2), else the set speed.
+function RoadHud.gaugeScale(setKmh, topKmh)
+    if type(topKmh) == "number" and topKmh > 0 then
+        return RoadHud.scaleFor(topKmh)
+    end
+    return RoadHud.scaleFor(setKmh)
 end
 
 -- How many of the `count` segments are lit for this speed (the first lights up as soon as the vehicle moves).
@@ -118,6 +130,12 @@ function RoadHud.arcLayout(count, radius, ring, startDeg, spanDeg, gapShare)
         }
     end
     return out
+end
+
+-- The recording ring: a full circle of short bars just outside the speed arc
+function RoadHud.recordRing(scale)
+    local radius = (RoadHud.RADIUS + RoadHud.RECORD_GAP + RoadHud.RECORD_RING) * scale
+    return RoadHud.arcLayout(RoadHud.RECORD_SEGMENTS, radius, RoadHud.RECORD_RING * scale, 90, 360, 0.2)
 end
 
 -- An arrow as three bars (a shaft and two angled head bars): x, y, w, h (unrotated: long side horizontal),
@@ -209,7 +227,7 @@ local function bar(overlay, cx, cy, w, h, rotDeg, color)
     renderOverlay(overlay, x, y, w, h)
 end
 
--- m: speedKmh, setKmh, kind ("ok" "correct" "stop" "idle"), signal ("left" "right" "hazard" or nil), timeMs, label
+-- m: speedKmh, setKmh, kind ("ok" "correct" "stop" "idle"), signal ("left" "right" "hazard" or nil), timeMs, label, recording (true: red ring)
 function RoadHud.draw(m)
     local overlay = getOverlay()
     if not RoadHud.enabled or overlay == nil or renderOverlay == nil then
@@ -220,7 +238,7 @@ function RoadHud.draw(m)
     local cx, cy = RoadHud.X, RoadHud.Y
     local color = RoadHud.COLORS[m.kind] or RoadHud.COLORS.ok
 
-    local scaleKmh = RoadHud.scaleFor(m.setKmh or m.scaleKmh)
+    local scaleKmh = RoadHud.gaugeScale(m.setKmh, m.scaleKmh)
     local lit = RoadHud.litCount(m.speedKmh, scaleKmh, RoadHud.SEGMENTS)
     local mark = RoadHud.setIndex(m.setKmh, scaleKmh, RoadHud.SEGMENTS)
     local arc = RoadHud.arcLayout(RoadHud.SEGMENTS, RoadHud.RADIUS * s, RoadHud.RING * s,
@@ -231,6 +249,11 @@ function RoadHud.draw(m)
             c = (i == mark) and RoadHud.SET_MARK or RoadHud.UNLIT
         end
         bar(overlay, cx + seg.x / aspect, cy + seg.y, seg.w / aspect, seg.h, seg.rot, c)
+    end
+    if m.recording then
+        for _, seg in ipairs(RoadHud.recordRing(s)) do
+            bar(overlay, cx + seg.x / aspect, cy + seg.y, seg.w / aspect, seg.h, seg.rot, RoadHud.RECORD)
+        end
     end
 
     -- turn arrows: the signalled side blinks green, the other stays dim
@@ -261,7 +284,8 @@ function RoadHud.draw(m)
 
     -- what the assist is doing
     if m.label ~= nil then
-        setTextColor(color[1], color[2], color[3], 1)
+        local textColor = m.recording and RoadHud.RECORD or color
+        setTextColor(textColor[1], textColor[2], textColor[3], 1)
         renderText(cx, cy - RoadHud.RADIUS * s * 0.72 - 0.026 * s, 0.014 * s, m.label)
     end
     setTextAlignment(RenderText.ALIGN_LEFT)

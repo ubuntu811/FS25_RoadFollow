@@ -8,6 +8,9 @@ check("scale for 40 set is 40", H.scaleFor(40) == 40)
 check("scale for 43 set is 50", H.scaleFor(43) == 50)
 check("scale for 12 set is the 30 minimum", H.scaleFor(12) == 30)
 check("scale with no set speed falls back to 50", H.scaleFor(nil) == 50 and H.scaleFor(0) == 50)
+check("gauge: the full arc is the vehicle's top cruise speed when known (53 -> 60), whatever is set", H.gaugeScale(25, 53) == 60 and H.gaugeScale(45, 53) == 60)
+check("gauge: no top speed known, the set speed decides as before", H.gaugeScale(43, nil) == 50)
+check("gauge: keys 1 / 2 move the set mark along a fixed arc (25 -> segment 9, 35 -> segment 12 of 20 on 60)", H.setIndex(25, H.gaugeScale(25, 53), 20) == 9 and H.setIndex(35, H.gaugeScale(35, 53), 20) == 12)
 
 -- lit segments
 check("standing still lights nothing", H.litCount(0, 40, 20) == 0)
@@ -123,4 +126,15 @@ check("on a field the junction picture is hidden", H.hiddenOnField(true, false) 
 check("... unless the assist is steering there", H.hiddenOnField(true, true) == false)
 check("... and on a road it is shown", H.hiddenOnField(false, false) == false and H.hiddenOnField(nil, false) == false)
 
+-- the recording ring: a full circle just outside the speed arc
+local ring = H.recordRing(1)
+local outer = H.RADIUS
+local closest, furthest = math.huge, 0
+for _, seg in ipairs(ring) do
+    local r = math.sqrt(seg.x * seg.x + seg.y * seg.y)
+    closest, furthest = math.min(closest, r), math.max(furthest, r)
+end
+check("recording ring: 36 bars all round, outside the arc, none touching it", #ring == 36 and closest > outer and near(closest, furthest, 1e-9))
+check("recording ring: it closes (first and last bar a slot apart on both sides of the top)", near(ring[1].y, ring[36].y, 1e-9) and ring[1].y > 0)
+check("recording ring: scales with the gauge", near(math.sqrt(H.recordRing(2)[1].x ^ 2 + H.recordRing(2)[1].y ^ 2), 2 * closest, 1e-9))
 finish("road_hud_test")

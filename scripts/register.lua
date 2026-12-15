@@ -85,6 +85,7 @@ addModEventListener(RoadFollowInput)
 RoadFollowDebugView = {}
 function RoadFollowDebugView:update(dt)
     if RoadFollow ~= nil then
+        if g_currentMission ~= nil and g_currentMission.roadFollowGuide == nil then g_currentMission.roadFollowGuide = RoadFollow.guide end          -- (other mods ask the road ahead of their own bodies)
         RoadFollow.registerWailaTab()
         RoadFollow.hookLandscaping()
         RoadFollow.updateDebugView(dt)

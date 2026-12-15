@@ -51,12 +51,13 @@ local function newVehicle(x, z, kmh)
         isActive = false, actionEvents = {},
         assist = { engaged = false, goodScans = 0, badMs = 0, scanMs = 0, steerGraceMs = 0, result = nil, warned = false, broken = false, status = nil, modeLabel = nil, groundFactor = 1, sup = RoadSupervisor.new(), saturated = false, meander = RoadMeander.new(), intent = nil, intentMs = 0 },
     }
-    v.spec_drivable = { cruiseControl = { state = 1, speed = 50 } }
+    v.spec_drivable = { cruiseControl = { state = 1, speed = 50 } }      -- speed: set by the player (keys 1 / 2); maxSpeed (the top) unset = a 50 km/h vehicle
     v.getAISteeringNode = function() return "s" end
     v.getAIDirectionNode = function() return "d" end
     v.getLastSpeed = function(self) return self.speed end
     v.getSpeedLimit = function() return 120, true end
-    v.getCruiseControlMaxSpeed = function(self) return self.spec_drivable.cruiseControl.speed end
+    v.getCruiseControlMaxSpeed = function(self) return self.spec_drivable.cruiseControl.maxSpeed or 50 end      -- (the engine: TOP speed)
+    v.getCruiseControlSpeed = function(self) return self.spec_drivable.cruiseControl.speed end
     v.getName = function() return "sim" end
     v.turnState = 0
     v.getTurnLightState = function(self) return self.turnState end

@@ -129,8 +129,20 @@ check("roadFollowJunctions switches the picture off, and with the lines off too 
 check("update and draw with it all off do nothing and do not fail", pcall(RoadFollow.updateRoadMap, 16) and pcall(RoadFollow.drawRoadMap) and RoadFollow.roadMap == nil)
 RoadFollow.consoleJunctions()
 check("... and on again", RoadFollow.JUNCTION_HUD == true)
+local spec = { isActive = false, assist = { engaged = false } }
+vehicle["spec_FS25_RoadFollow.roadFollow"] = spec
+for frame = 1, 120 do vehicle.pos[1] = vehicle.pos[1] + 0.3; RoadFollow.updateRoadMap(16) end
+check("driving by hand (assist not engaged): no atlas, nothing read, no junction picture", RoadFollow.roadMap == nil and RoadFollow.junctionInfo(vehicle) == nil)
+spec.assist.engaged = true
 RoadFollow.updateRoadMap(16)
-check("while the player is in a vehicle the atlas starts by itself (for the picture) without the lines", RoadFollow.roadMap ~= nil and RoadFollow.roadMap.show == false)
+check("the assist drives: the atlas starts by itself (for the picture) without the lines", RoadFollow.roadMap ~= nil and RoadFollow.roadMap.show == false)
+spec.assist.engaged = false
+RoadFollow.updateRoadMap(16)
+check("the assist lets go: the atlas is dropped at once", RoadFollow.roadMap == nil)
+spec.isActive = true
+RoadFollow.updateRoadMap(16)
+check("the road follow job drives: the atlas runs", RoadFollow.roadMap ~= nil)
+spec.isActive = false
 text = RoadFollow.consoleMap(nil, "60")
 check("a radius can be given", RoadFollow.roadMap ~= nil and RoadFollow.roadMap.show == true and RoadFollow.roadMap.atlas.radius == 60)
 

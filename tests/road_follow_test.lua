@@ -31,7 +31,8 @@ local function newVehicle(x, z, hx, hz)
     v.getAIDirectionNode = function() return "dir" end
     v.getLastSpeed = function(self) return self.speed end
     v.getSpeedLimit = function(self) return self.limit, true end
-    v.getCruiseControlMaxSpeed = function(self) return self.cruiseMax end
+    v.getCruiseControlMaxSpeed = function() return 80 end      -- (the engine: TOP speed)
+    v.getCruiseControlSpeed = function(self) return self.cruiseMax end
     v.stopCurrentAIJob = function(self, message) self.stops[#self.stops + 1] = message end
     v.isServer = true
     -- what SpecializationUtil.registerFunction does in the engine

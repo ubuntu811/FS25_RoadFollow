@@ -60,6 +60,7 @@ RoadFollow.debugSecondsLeft = 0      -- scan lines shown for this many more seco
 -- Assisted cruise control (key 3, the base game's own cruise control): while it is on and there is a
 -- road ahead, steer along the road; any steering, pedal or handbrake input hands control back.
 RoadFollow.assistEnabled = true
+RoadFollow.SPEED_NOTE_MS = 1500        -- "set N km/h" under the gauge after the set speed changes
 RoadFollow.AUTOPILOT = true                -- never drive on silently: stop when the road is lost at speed, brake for the end of a road
 RoadFollow.AUTOPILOT_MEMORY_MS = 8000     -- ... but a vehicle that was this recently at that speed still counts as driving on a road (the assist's own end-of-road braking must not make it "slow")
 RoadFollow.AUTOPILOT_MIN_KMH = 15          -- below this a lost road is just a field: hand back to plain cruise control
@@ -187,6 +188,7 @@ function RoadFollow.registerEventListeners(vehicleType)
         "onUpdate",
         "onDraw",
         "onRegisterActionEvents",
+        "onLeaveVehicle",
     }) do
         SpecializationUtil.registerEventListener(vehicleType, funcName, RoadFollow)
     end
@@ -209,6 +211,7 @@ end
 
 function RoadFollow:onDelete()
     local spec = getSpec(self)
+    spec.recording = nil                         -- (a vehicle sold or reset mid-recording: the drive is dropped)
     if spec.collision ~= nil then
         spec.collision:delete()
         spec.collision = nil
@@ -869,6 +872,16 @@ end
 
 -- previewIntent: "left" / "right" / "straight" reads the road AS IF that signal were on (or none: for the debug view's options):
 -- nothing of the assist's own turn state is read or changed then. previewReach: look at least this far (metres).
+RoadFollow.PATH_HANDOFF_M = 25.0         -- a stored path with less than this left ahead hands over to the map pictures, if they see more road
+
+local function lineLength(points)
+    local total = 0
+    for i = 2, #(points or {}) do
+        total = total + math.sqrt((points[i][1] - points[i - 1][1]) ^ 2 + (points[i][2] - points[i - 1][2]) ^ 2)
+    end
+    return total
+end
+
 function RoadFollow:scanRoadAhead(allowCapture, previewIntent, previewReach)
     local x, z, dx, dz, reach, speedMsNow = scanSetup(self)
     -- rows twice as far apart once moving (up to 3 m near, 6 m far): the line is read over a long stretch, and a row's own
@@ -968,6 +981,18 @@ function RoadFollow:scanRoadAhead(allowCapture, previewIntent, previewReach)
                     end
                 end
             end
+            -- the stored path ends close ahead with nothing to join (a recorded stretch of a longer road): the map pictures carry on from there
+            if lineLength(line.points) < RoadFollow.PATH_HANDOFF_M then
+                local tracer = getTracer()
+                if tracer ~= nil and tracer.hasDrivableData ~= nil and tracer.hasDrivableData() then
+                    local pixel = RoadCenterline.scan(makeSampler(), x, z, dx, dz, { reach = reach, trustedReach = RoadFollow.TRUSTED_REACH, intent = intent, core = makeCore(), fine = makeFine(), rows = RoadFollow.wantRows(),
+        step = scanSteps.step, farStep = scanSteps.farStep, nearRange = scanSteps.nearRange })
+                    if pixel.valid and not pixel.openGround and lineLength(pixel.points) > lineLength(line.points) then
+                        pixel.mode = "auto"
+                        return applyObstacles(clipToMap(pixel), speedKmh), nil
+                    end
+                end
+            end
             return applyObstacles(clipToMap(line), speedKmh), nil
         end
     end
@@ -992,8 +1017,44 @@ function RoadFollow:scanRoadAhead(allowCapture, previewIntent, previewReach)
     return applyObstacles(clipToMap(result), speedKmh), nil
 end
 
+-- The road ahead of any body (no vehicle needed), for other mods that steer something themselves (2026-12-06, hers: FS25_HorseDynamics, "if the horse is running on a path / road ... it might also just stay on the road unless
+-- actively steered off"). Published as g_currentMission.roadFollowGuide (mod globals are invisible between mods). x, z: where it is; dx, dz: which way it points; speedMs.
+-- Returns { points = the smoothed line { {x, z}, ... } from near the body onwards, width = the road's width, mode = "path" or "auto", ends = true when the road ends in view }, or nil: no road under it or ahead (open ground, no map data).
+-- Straight ahead only (no turn signal: a junction is left to whoever steers); no joining of far paths; at most one stored-path read and one map scan per call, so callers ask a few times a second, not every frame.
+function RoadFollow.guide(x, z, dx, dz, speedMs)
+    local reach = math.max(RoadFollow.REACH_MIN, math.min(RoadFollow.REACH_MAX, (speedMs or 0) * RoadFollow.REACH_SECONDS))
+    local line = nil
+    local store = g_currentMission ~= nil and g_currentMission.wailaPaths or nil
+    if RoadFollow.usePaths and store ~= nil then
+        local pathReach = math.max(reach, math.min(RoadFollow.PATH_REACH_MAX, (speedMs or 0) * RoadFollow.PATH_REACH_SECONDS))
+        local found = RoadCenterline.pathLine(store, x, z, dx, dz, { reach = pathReach, laneOffset = -RoadFollow.laneOffset })
+        if found.valid and #found.points >= RoadFollow.ASSIST_MIN_POINTS then
+            line = found
+            line.mode = "path"
+        end
+    end
+    if line == nil then
+        local tracer = getTracer()
+        if tracer == nil or tracer.hasDrivableData == nil or not tracer.hasDrivableData() then return nil end
+        local found = RoadCenterline.scan(makeSampler(), x, z, dx, dz, { reach = reach, trustedReach = RoadFollow.TRUSTED_REACH, core = makeCore(), fine = makeFine(), rows = RoadFollow.wantRows() })
+        if not found.valid or found.openGround or #found.points < RoadFollow.ASSIST_MIN_POINTS then return nil end
+        line = found
+        line.mode = "auto"
+    end
+    return { points = RoadCenterline.steeringLine(line.points), width = line.roadWidth, mode = line.mode, ends = line.ends == true }
+end
+
 -- Share of the cruise speed the ground along this line allows (road 1.0, worn trail 0.6 ...); 1 when
 -- the map data has no layer to ask.
+-- The cruise speed the player has set (keys 1 / 2, mouse wheel). getCruiseControlMaxSpeed is the vehicle's TOP cruise speed, not this.
+local function setSpeedOf(vehicle)
+    if vehicle.getCruiseControlSpeed ~= nil then
+        return vehicle:getCruiseControlSpeed()
+    end
+    return vehicle.getCruiseControlMaxSpeed ~= nil and vehicle:getCruiseControlMaxSpeed() or nil
+end
+RoadFollow.setSpeedOf = setSpeedOf
+
 local function groundFactorOf(result, cruiseKmh)
     if not RoadFollow.GROUND_LIMIT then
         return 1
@@ -1018,6 +1079,12 @@ end
 
 function RoadFollow:getIsRoadFollowActive()
     return getSpec(self).isActive
+end
+
+-- Is the mod driving this vehicle (the road follow job, or the cruise assist engaged)? Background work (road map, junction picture) runs only then.
+function RoadFollow.isDriving(vehicle)
+    local spec = vehicle ~= nil and getSpec(vehicle) or nil
+    return spec ~= nil and (spec.isActive == true or (spec.assist ~= nil and spec.assist.engaged == true))
 end
 
 -- true, or false and the l10n name of the reason
@@ -1120,6 +1187,13 @@ function RoadFollow:onUpdate(dt, isActiveForInput, isActiveForInputIgnoreSelecti
     if self.isServer and self:getIsRoadFollowActive() then
         self:updateRoadFollowDrive(dt)
     end
+    local spec = getSpec(self)
+    if spec.recording ~= nil then
+        RoadFollow.recordTick(self, spec, dt)
+    end
+    if isActiveForInput then
+        RoadFollow.updateRecordAction(self, spec)          -- (the driven vehicle only: R is there while the assist drives or a recording runs)
+    end
 end
 
 function RoadFollow:updateRoadFollowDrive(dt)
@@ -1132,7 +1206,7 @@ function RoadFollow:updateRoadFollowDrive(dt)
         spec.scanTimer = 0
         local result = self:scanRoadAhead()
         spec.result = result
-        spec.groundFactor = groundFactorOf(result, self:getCruiseControlMaxSpeed())
+        spec.groundFactor = groundFactorOf(result, setSpeedOf(self))
         if result ~= nil and result.valid and #result.points >= 2 then
             spec.lostMs = 0
         else
@@ -1172,7 +1246,7 @@ function RoadFollow:updateRoadFollowDrive(dt)
 
     -- single values, each: getSpeedLimit also returns a flag
     local speedLimit = self:getSpeedLimit(true)
-    local cruiseSpeed = self:getCruiseControlMaxSpeed()
+    local cruiseSpeed = setSpeedOf(self)
     if type(speedLimit) == "number" then
         maxSpeed = math.min(maxSpeed, speedLimit)
     end
@@ -1455,6 +1529,9 @@ function RoadFollow.recordBend(self, assist, dt, speedKmh, askedKmh)
 end
 
 local function disengage(assist, reason)
+    if assist.idle then
+        return                                   -- already reset, nothing scanned since: driving by hand costs no reset every frame
+    end
     if assist.engaged then
         log("assist off: %s", reason)
         bendSummary(assist, "assist off: " .. tostring(reason))
@@ -1502,6 +1579,7 @@ local function disengage(assist, reason)
     assist.smoothPoints = nil
     assist.tX, assist.tZ = nil, nil
     assist.modeLabel = nil
+    assist.idle = true
 end
 
 -- Decides, once per physics call, whether the assist drives this frame. Keeps the road reading up
@@ -1616,9 +1694,6 @@ function RoadFollow.assistTick(self, spec, axisForward, axisSide, doHandbrake, d
         assist.hazard = false
         setTurnLights(self, nil)
     end
-    if assist.speedNoteMs ~= nil and assist.speedNoteMs > 0 then
-        assist.speedNoteMs = assist.speedNoteMs - dt
-    end
     if assist.engaged then
         updateIntent(self, assist, dt)
     end
@@ -1643,7 +1718,9 @@ function RoadFollow.assistTick(self, spec, axisForward, axisSide, doHandbrake, d
     end
 
     local reason = nil
-    if not isCruiseOn(self) then
+    if spec.recording ~= nil then
+        reason = "recording: you drive"              -- (the assist stays off until the recording ends)
+    elseif not isCruiseOn(self) then
         reason = "cruise control off"
     elseif doHandbrake then
         reason = "handbrake"
@@ -1672,6 +1749,7 @@ function RoadFollow.assistTick(self, spec, axisForward, axisSide, doHandbrake, d
         return false
     end
 
+    assist.idle = false
     assist.scanMs = assist.scanMs + dt
     if assist.scanMs >= RoadFollow.CHECK_INTERVAL_MS then
         local elapsed = assist.scanMs
@@ -1704,7 +1782,7 @@ function RoadFollow.assistTick(self, spec, axisForward, axisSide, doHandbrake, d
                 assist.intentTurnDeg = result.turnDeg
             end
             assist.modeLabel = (result.capturing and "joining " or "") .. RoadFollow.modeLabel(result)
-            assist.groundFactor = groundFactorOf(result, self:getCruiseControlMaxSpeed())
+            assist.groundFactor = groundFactorOf(result, setSpeedOf(self))
             -- (the speed plan reads bends from a line smoothed over a long stretch: a metre of pixel jitter in the line is not a bend
             -- to slow down for; a line from a stored path is exact)
             assist.profile = RoadCenterline.curvatureProfile(result.mode == "path" and result.points
@@ -2200,7 +2278,7 @@ function RoadFollow.assistDrive(self, spec, dt)
     spec.target = { tX, tZ }
 
     -- speed: the bend (and, as autopilot, the end of the road), the ground, the speed limit
-    local cruiseSpeed = self:getCruiseControlMaxSpeed()
+    local cruiseSpeed = setSpeedOf(self)
     local bendFloor = result.capturing and 0 or RoadFollow.ASSIST_BEND_FLOOR
     -- every bend on the line limits the speed now to what can still be braked down to it in time; and as
     -- autopilot the end of the road is a bend too
@@ -2406,7 +2484,7 @@ function RoadFollow.adjustSpeed(vehicle, direction)
         or vehicle.getCruiseControlMaxSpeed == nil or vehicle.setCruiseControlMaxSpeed == nil then
         return false
     end
-    local current = vehicle:getCruiseControlMaxSpeed()
+    local current = setSpeedOf(vehicle)
     if type(current) ~= "number" then
         return false
     end
@@ -2418,7 +2496,7 @@ function RoadFollow.adjustSpeed(vehicle, direction)
     end
     vehicle:setCruiseControlMaxSpeed(wanted)
     spec.assist.speedNote = wanted
-    spec.assist.speedNoteMs = 1500
+    spec.assist.speedNoteUntil = (g_time or 0) + RoadFollow.SPEED_NOTE_MS
     return true
 end
 
@@ -2602,6 +2680,12 @@ function RoadFollow:onDraw(isActiveForInput, isActiveForInputIgnoreSelection, is
         local cruiseOn = isCruiseOn(self)
         local assist = spec.assist
         local kind = RoadHud.kindFor(assist)
+        local setKmh = cruiseOn and setSpeedOf(self) or nil
+        local topKmh = self.spec_drivable ~= nil and self.spec_drivable.cruiseControl ~= nil and self.spec_drivable.cruiseControl.maxSpeed or nil      -- the full arc: the set mark moves along it
+        if type(setKmh) == "number" and type(spec.lastSetKmh) == "number" and math.abs(setKmh - spec.lastSetKmh) >= 0.5 then
+            assist.speedNote, assist.speedNoteUntil = setKmh, (g_time or 0) + RoadFollow.SPEED_NOTE_MS      -- keys 1 / 2, the wheel, anything
+        end
+        spec.lastSetKmh = setKmh
         local label
         if kind == "stop" then
             label = "STOPPING: " .. tostring(assist.sup.reason)
@@ -2618,19 +2702,19 @@ function RoadFollow:onDraw(isActiveForInput, isActiveForInputIgnoreSelection, is
             label = string.format("speed limit %d km/h - unstable underground", math.floor(assist.askedKmh + 0.5))
         elseif kind == "ok" then
             label = assist.modeLabel
-            if label ~= nil and assist.speedNoteMs ~= nil and assist.speedNoteMs > 0 and assist.speedNote ~= nil then
-                label = label .. string.format("   set %d km/h", assist.speedNote)
-            end
         elseif assist.status ~= nil then
             label = "road assist: " .. assist.status
+        end
+        if cruiseOn and assist.speedNote ~= nil and (assist.speedNoteUntil or 0) > (g_time or 0) then
+            label = (label ~= nil and (label .. "   ") or "") .. string.format("set %d km/h", math.floor(assist.speedNote + 0.5))
         end
         if not cruiseOn then
             label = nil                          -- plain driving: just the speedometer
         end
-        local setKmh = cruiseOn and self.getCruiseControlMaxSpeed ~= nil and self:getCruiseControlMaxSpeed() or nil
-        local topKmh = nil                       -- what the full arc stands for when no speed is set: the vehicle's own top speed
-        if not cruiseOn and self.spec_drivable ~= nil and self.spec_drivable.cruiseControl ~= nil then
-            topKmh = self.spec_drivable.cruiseControl.maxSpeed
+        local recordingMetres = nil
+        if spec.recording ~= nil then
+            recordingMetres = spec.recording.recorder:length()
+            label = string.format("REC  %d m", math.floor(recordingMetres + 0.5))
         end
         -- a drawing error must not flood the log every frame: say it once and switch the gauge off
         local ok, err = pcall(RoadHud.draw, {
@@ -2641,13 +2725,17 @@ function RoadFollow:onDraw(isActiveForInput, isActiveForInputIgnoreSelection, is
             signal = assist.hazard and "hazard" or RoadFollow.getIntent(self),      -- the assist's signal, or the vehicle's own light (set by a tap with the assist off)
             timeMs = g_time,
             label = label,
+            recording = recordingMetres ~= nil,
         })
         if not ok then
             RoadHud.enabled = false
             print(string.format("[RoadFollow] HUD switched off after an error: %s (roadFollowHud switches it back on)", tostring(err)))
         end
         -- the next junction ahead: T, Y, +, a side road; blinking until a signal is given, then the way it leads into is green
-        local junction = RoadHud.junctionEnabled and not RoadFollow.hudHiddenOnField(self, spec) and RoadFollow.junctionInfo(self) or nil      -- (no junction picture on farmland: a road somewhere near the field is not a junction ahead)
+        local junction = RoadHud.junctionEnabled and RoadFollow.junctionInfo(self) or nil
+        if junction ~= nil and RoadFollow.hudHiddenOnField(self, spec) then
+            junction = nil                       -- (no junction picture on farmland: a road somewhere near the field is not a junction ahead)
+        end
         if junction ~= nil then
             local intent = nil
             if not assist.hazard then
@@ -2871,7 +2959,7 @@ RoadFollow.MAP_RADIUS = 90
 RoadFollow.MAP_LOG_MS = 5000
 RoadFollow.MAP_DRAW_SHARE = 1.25     -- lines further than this (x radius) from the centre are not drawn
 RoadFollow.FOREST_FLOOR_TRACKS = true -- for the road map and the junction picture (not for driving): forest-floor paint out in the open (not under forest, no tree or building there) is a track
-RoadFollow.JUNCTION_HUD = true       -- the picture of the next junction ahead (T, Y, +, a side road) above the gauge; the road atlas runs while you drive for it
+RoadFollow.JUNCTION_HUD = true       -- the picture of the next junction ahead (T, Y, +, a side road) above the gauge; the road atlas runs for it only while the assist drives
 RoadFollow.JUNCTION_SECONDS = 8      -- it shows a junction this many seconds ahead (at least 120 m, at most the atlas's radius)
 RoadFollow.JUNCTION_MIN_METRES = 120
 RoadFollow.JUNCTION_POLL_MS = 100
@@ -2969,10 +3057,10 @@ function RoadFollow.updateRoadMap(dt)
     end
     local vehicle = RoadFollow.getControlledVehicle()
     local map = RoadFollow.roadMap
-    local wanted = (map ~= nil and map.show) or (RoadFollow.JUNCTION_HUD and vehicle ~= nil)
+    local wanted = (map ~= nil and map.show) or (RoadFollow.JUNCTION_HUD and RoadFollow.isDriving(vehicle))
     if not wanted then
-        if map ~= nil and map.junction ~= nil then
-            map.junction = nil
+        if map ~= nil then
+            RoadFollow.roadMap = nil         -- driving by hand: no atlas kept, nothing read
         end
         return
     end
@@ -3062,6 +3150,9 @@ end
 function RoadFollow.junctionInfo(vehicle)
     local map = RoadFollow.roadMap
     if map == nil or not RoadFollow.JUNCTION_HUD or vehicle ~= RoadFollow.getControlledVehicle() then
+        return nil
+    end
+    if not map.show and not RoadFollow.isDriving(vehicle) then
         return nil
     end
     return map.junction
@@ -3286,7 +3377,7 @@ function RoadFollow.consoleMap(_, argument)
     local map = RoadFollow.roadMap
     if argument == "off" or (argument == nil and map ~= nil and map.show) then
         if RoadFollow.JUNCTION_HUD and map ~= nil then
-            map.show = false                 -- (the atlas goes on for the junction picture)
+            map.show = false                 -- (kept for the junction picture while the assist drives, dropped otherwise)
         else
             RoadFollow.roadMap = nil
         end
@@ -3534,6 +3625,11 @@ function RoadFollow:onRegisterActionEvents(isActiveForInput, isActiveForInputIgn
         if self:getIsActiveForInput(true, true) then
             local _, eventId = self:addActionEvent(spec.actionEvents, InputAction.ROADFOLLOW_TOGGLE, self, RoadFollow.actionEventToggle, false, true, false, true, nil, nil, true, true)
             g_inputBinding:setActionEventTextPriority(eventId, GS_PRIO_NORMAL)
+            if InputAction.ROADFOLLOW_RECORD ~= nil then
+                local _, recordId = self:addActionEvent(spec.actionEvents, InputAction.ROADFOLLOW_RECORD, self, RoadFollow.actionEventRecord, false, true, false, true, nil, nil, true, true)
+                g_inputBinding:setActionEventTextPriority(recordId, GS_PRIO_HIGH)
+                spec.recordShown = nil                       -- (updateRecordAction sets it active or not on the next frame)
+            end
             -- the set speed keys (Right Ctrl + up / down); the turn signal is the game's own (its indicator keys, the vehicle's turn lights are the intent)
             local controls = {
                 { InputAction.ROADFOLLOW_SPEED_UP, 1 },
@@ -3559,7 +3655,7 @@ function RoadFollow.logBindings()
         return
     end
     RoadFollow.bindingsLogged = true
-    for _, name in ipairs({ "ROADFOLLOW_TOGGLE", "ROADFOLLOW_SPEED_UP", "ROADFOLLOW_SPEED_DOWN" }) do
+    for _, name in ipairs({ "ROADFOLLOW_TOGGLE", "ROADFOLLOW_RECORD", "ROADFOLLOW_SPEED_UP", "ROADFOLLOW_SPEED_DOWN" }) do
         -- the game's own bindings: g_inputBinding:getActionByName(name):getActiveBindings(), each with the names of its keys (axisNames: "KEY_rctrl", "KEY_left")
         local ok, text = pcall(function()
             local action = g_inputBinding:getActionByName(name)
@@ -3591,5 +3687,156 @@ function RoadFollow:updateActionEvents()
     if event ~= nil then
         g_inputBinding:setActionEventText(event.actionEventId, g_i18n:getText(spec.isActive and "ROADFOLLOW_STOP" or "ROADFOLLOW_START"))
         g_inputBinding:setActionEventTextVisibility(event.actionEventId, true)
+    end
+end
+
+-- ===== recording a road (Right Ctrl + 3, you drive) =====
+-- Starts any time in the driven vehicle; if the assist was steering it lets go (it stays off while recording; cruise control keeps its speed). Records
+-- where the vehicle drives; the gauge gets a red ring. The key again, or leaving the vehicle, ends it: the drive goes into WAILA's path store as a two-way "recorded" path (ends joined to stored paths within 6 m), which
+-- path mode then follows. Costs nothing unless a recording runs: onUpdate checks one field.
+RoadFollow.RECORD_SNAP_M = 6.0
+RoadFollow.RECORD_WIDTH = 4.0
+RoadFollow.RECORD_DRAW_POINTS = 400          -- the trail drawn behind the vehicle while recording (the last 800 m)
+RoadFollow.RECORD_LIFT = 0.3
+
+local function pathStore()
+    local store = g_currentMission ~= nil and g_currentMission.wailaPaths or nil
+    if store == nil or store.newRecorder == nil or store.add == nil then
+        return nil
+    end
+    return store
+end
+
+local function recordPosition(self)
+    local x, _, z = getWorldTranslation(self:getAIDirectionNode())
+    return x, z
+end
+
+local function recordY(x, z)
+    return getTerrainHeightAtWorldPos(g_terrainNode, x, 0, z) + RoadFollow.RECORD_LIFT
+end
+
+function RoadFollow.canRecord(spec)
+    return spec ~= nil and spec.assist ~= nil
+end
+
+-- The key's help text says start or stop; set only when that changes
+function RoadFollow.updateRecordAction(self, spec)
+    local event = spec.actionEvents ~= nil and InputAction.ROADFOLLOW_RECORD ~= nil and spec.actionEvents[InputAction.ROADFOLLOW_RECORD] or nil
+    if event == nil then
+        return
+    end
+    local want = RoadFollow.canRecord(spec)
+    local state = want and (spec.recording ~= nil and 2 or 1) or 0
+    if spec.recordShown == state then
+        return
+    end
+    spec.recordShown = state
+    g_inputBinding:setActionEventActive(event.actionEventId, want)
+    g_inputBinding:setActionEventTextVisibility(event.actionEventId, want)
+    if want then
+        g_inputBinding:setActionEventText(event.actionEventId, g_i18n:getText(spec.recording ~= nil and "ROADFOLLOW_RECORD_STOP" or "ROADFOLLOW_RECORD_START"))
+    end
+end
+
+function RoadFollow:actionEventRecord(actionName, inputValue, callbackState, isAnalog)
+    local spec = getSpec(self)
+    if spec.recording ~= nil then
+        RoadFollow.stopRecording(self, "key")
+    elseif RoadFollow.canRecord(spec) then
+        RoadFollow.startRecording(self)
+    end
+end
+
+function RoadFollow.startRecording(self)
+    local spec = getSpec(self)
+    local store = pathStore()
+    if store == nil then
+        showMessage("Road Follow: recording needs the newer WAILA (it has no path recorder)")
+        return false
+    end
+    local x, z = recordPosition(self)
+    local recording = { recorder = store.newRecorder(), drawn = { { x, recordY(x, z), z } } }
+    recording.recorder:feed(x, z, true)
+    spec.recording = recording
+    -- starting at (about) the end of a recorded road: it carries on that one (hers 12-06: stopped in the middle to move something, "i probably want to continue that one")
+    local near = store.findContinuable ~= nil and store.findContinuable(x, z, store.CONTINUE_M or 12) or nil
+    if near ~= nil then
+        recording.continues = near
+        local path = store.get(near.id)
+        showMessage(string.format("Road Follow: carrying on the recorded road (%.0f m so far). Right Ctrl + 3 again: stop and save", store.length(path.points)))
+        log("record: start at %.1f %.1f, continues path %s at its %s (%.1f m away)", x, z, tostring(near.id), near.atEnd and "end" or "start", near.distance)
+        return true
+    end
+    showMessage("Road Follow: recording the road. Right Ctrl + 3 again: stop and save")
+    log("record: start at %.1f %.1f", x, z)
+    return true
+end
+
+-- Every frame while recording: a point every 2 m driving forwards (reversing adds nothing), and the trail so far drawn behind the vehicle
+function RoadFollow.recordTick(self, spec, dt)
+    local recording = spec.recording
+    local x, z = recordPosition(self)
+    if recording.recorder:feed(x, z, (self.movingDirection or 1) >= 0) then
+        local drawn = recording.drawn
+        drawn[#drawn + 1] = { x, recordY(x, z), z }
+        if #drawn > RoadFollow.RECORD_DRAW_POINTS then
+            table.remove(drawn, 1)
+        end
+    end
+    if drawDebugLine ~= nil then
+        local drawn = recording.drawn
+        for i = 1, #drawn - 1 do
+            local a, b = drawn[i], drawn[i + 1]
+            drawDebugLine(a[1], a[2], a[3], 1, 0.25, 0.2, b[1], b[2], b[3], 1, 0.25, 0.2, false)
+        end
+    end
+end
+
+-- Ends the recording and stores it; returns the new path's id, or nil (too short, no store)
+function RoadFollow.stopRecording(self, why)
+    local spec = getSpec(self)
+    local recording = spec.recording
+    if recording == nil then
+        return nil
+    end
+    spec.recording = nil
+    local store = pathStore()
+    local points, reason = recording.recorder:finish()
+    if store == nil or points == nil then
+        showMessage("Road Follow: recording dropped, " .. tostring(reason or "no path store"))
+        return nil
+    end
+    local length = recording.recorder:length()
+    local near = recording.continues
+    if near ~= nil and store.continuePath ~= nil and store.get(near.id) ~= nil then
+        local id = store.continuePath(near.id, recording.recorder.points, near.atEnd)          -- (the raw points: the store smooths them with the seam)
+        if id ~= nil then
+            local path = store.get(id)
+            if store.snapEnds ~= nil and path ~= nil then          -- (the far end joins a road next to it, as a new recording's ends do)
+                local snapped = store.snapEnds(path.points, RoadFollow.RECORD_SNAP_M)
+                if #snapped ~= #path.points then
+                    store.remove(id)
+                    id = store.add({ id = id, points = snapped, kind = path.kind, source = path.source, name = path.name, width = path.width, oneWay = path.oneWay })
+                end
+            end
+            path = store.get(id)
+            showMessage(string.format("Road Follow: recorded road carried on, now %.0f m (kept with the next game save)", path ~= nil and store.length(path.points) or length))
+            log("record: stopped (%s), path %s carried on, %.0f m driven now", tostring(why), tostring(id), length)
+            return id
+        end
+    end
+    if store.snapEnds ~= nil then
+        points = store.snapEnds(points, RoadFollow.RECORD_SNAP_M)
+    end
+    local id = store.add({ points = points, kind = "recorded", source = "RoadFollow", name = "", width = RoadFollow.RECORD_WIDTH, oneWay = false })
+    showMessage(string.format("Road Follow: recorded road saved, %.0f m (kept with the next game save)", length))
+    log("record: stopped (%s), path %s, %.0f m, %d points", tostring(why), tostring(id), length, #points)
+    return id
+end
+
+function RoadFollow:onLeaveVehicle(wasEntered)
+    if getSpec(self).recording ~= nil then
+        RoadFollow.stopRecording(self, "left the vehicle")
     end
 end
