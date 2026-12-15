@@ -3701,7 +3701,7 @@ RoadFollow.RECORD_LIFT = 0.3
 
 local function pathStore()
     local store = g_currentMission ~= nil and g_currentMission.wailaPaths or nil
-    if store == nil or store.newRecorder == nil or store.add == nil then
+    if store == nil or store.newRecorder == nil or store.add == nil or store.snapEnds == nil then          -- (WAILA 1.2.0 has an older recorder: no snapEnds, no feed)
         return nil
     end
     return store

@@ -1,6 +1,7 @@
 dofile("tests/stubs.lua")
 Logging = { info = function() end }
 dofile("../FS25_whatAmILookingAt/scripts/WailaPathStore.lua")
+if WailaPathStore.snapEnds == nil then print("road_record_test: skipped, the WAILA next door is too old to record with") os.exit(0) end          -- (the public one, on CI)
 
 g_currentModName = "FS25_RoadFollow"
 addConsoleCommand = function() end
@@ -92,6 +93,19 @@ local function driveEast(vehicle, metres, direction)
         RoadFollow.onUpdate(vehicle, 16, true)
     end
     vehicle.movingDirection = 1
+end
+
+-- an older WAILA (1.2.0: a recorder of another shape): the key refuses, no script error
+do
+    local older = {}
+    for k, value in pairs(WailaPathStore) do older[k] = value end
+    older.snapEnds, older.newRecorder = nil, function() return {} end
+    g_currentMission.wailaPaths = older
+    local old = newVehicle(0, 0)
+    run(old, 200)
+    local ok = pcall(RoadFollow.actionEventRecord, old)
+    check("an older WAILA: the record key says so and starts nothing", ok and specOf(old).recording == nil)
+    g_currentMission.wailaPaths = WailaPathStore
 end
 
 -- driving yourself (cruise control off): the key records from the start

@@ -17,6 +17,12 @@ It reads the road and track layers of the **WAILA** map scan (`FS25_whatAmILooki
 
 Early version, singleplayer only. How it works: `scripts/RoadCenterline.lua` (pure geometry, tested offline in `tests/`), `scripts/RoadFollow.lua` (vehicle specialization), the AI job pieces modelled on FollowMe.
 
+## Recording a road
+
+Where the assist picks a poor line (a winding track, a road the scan cannot tell from its surroundings), drive it once yourself: **Right Ctrl + 3** starts recording, a red ring shows round the speed gauge and a red line follows you; **Right Ctrl + 3** again (or leaving the vehicle) saves it. From then on the assist follows your line there. Starting again near an end of a recording carries that one on.
+
+Recording needs a **WAILA newer than 1.2.0**; with an older one the key only says so.
+
 ## Field mode and joining paths
 
 **Cruise control on a field, no road at all:** the assist steers a course through it. It keeps the direction the vehicle was going and goes round trees, buildings, forest and
